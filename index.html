@@ -819,6 +819,7 @@ const api = {
         payrollCycles: settings.payrollCycles || company.payrollCycles || [],
         tickets:       settings.tickets || company.tickets || [],
         subscriptions: settings.subscriptions || company.subscriptions || [],
+        assetInspections: settings.assetInspections || company.assetInspections || [],
       };
       return {
         employees:   (employees || []).map(r => fromDb('employees', r)),
@@ -8113,8 +8114,11 @@ const AssetsPage = () => {
   const [showImport, setShowImport] = useState(false);
   const [showScanner, setShowScanner] = useState(false);
   const [showBorrowForm, setShowBorrowForm] = useState(false);
+  const [showPlan, setShowPlan] = useState(false);
 
   const canEdit = user.role === 'admin' || user.role === 'hr';
+  const dueInspections = visibleInspectPlans(settings && settings.assetInspections, user)
+    .filter(p => ['overdue', 'today'].includes(inspectStatus(p).key)).length;
 
   const filtered = useMemo(() => {
     return assets.filter(a => {
@@ -8180,6 +8184,10 @@ const AssetsPage = () => {
         action={
           <div className="flex gap-2">
             <Button variant="outline" icon="target" onClick={() => setShowScanner(true)}>สแกน QR</Button>
+            <Button variant="outline" icon="calendar" onClick={() => setShowPlan(true)}>
+              แผนตรวจเช็กอุปกรณ์
+              {dueInspections > 0 && <span className="ml-1 px-1.5 py-0.5 rounded-full bg-red-500 text-white text-[10px] leading-none">{dueInspections}</span>}
+            </Button>
             <Button variant="outline" icon="receipt" onClick={() => setShowBorrowForm(true)}>แบบฟอร์มขอยืมทรัพย์สิน</Button>
             {canEdit && <>
               <Button variant="outline" icon="upload" onClick={() => setShowImport(true)}>นำเข้า Excel</Button>
@@ -8322,6 +8330,16 @@ const AssetsPage = () => {
         employees={employees}
       />
 
+      <AssetInspectionPlanModal
+        open={showPlan}
+        onClose={() => setShowPlan(false)}
+        assets={assets}
+        setAssets={setAssets}
+        branches={branches}
+        employees={employees}
+        user={user}
+      />
+
       <AssetBorrowFormModal
         open={showBorrowForm}
         onClose={() => setShowBorrowForm(false)}
@@ -8379,6 +8397,392 @@ const AssetsPage = () => {
         }}
       />
     </div>
+  );
+};
+
+/* ===== ASSET INSPECTION PLAN — แผนตรวจเช็กอุปกรณ์ ===== */
+const INSPECT_FREQ = [
+  { id: 'weekly',     label: 'ทุกสัปดาห์', days: 7 },
+  { id: 'monthly',    label: 'ทุกเดือน',   months: 1 },
+  { id: 'quarterly',  label: 'ทุก 3 เดือน', months: 3 },
+  { id: 'semiannual', label: 'ทุก 6 เดือน', months: 6 },
+  { id: 'yearly',     label: 'ทุกปี',      months: 12 },
+  { id: 'once',       label: 'ครั้งเดียว' },
+];
+const localYMD = (d = new Date()) =>
+  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+// คำนวณวันตรวจครั้งถัดไปจากวันที่ตรวจ (ครั้งเดียว = ไม่มีครั้งถัดไป)
+const nextInspectDate = (ymd, freqId) => {
+  const f = INSPECT_FREQ.find(x => x.id === freqId);
+  if (!f || f.id === 'once' || !ymd) return '';
+  const d = new Date(ymd + 'T00:00:00');
+  if (f.days) {
+    d.setDate(d.getDate() + f.days);
+  } else {
+    const day = d.getDate();
+    d.setDate(1);
+    d.setMonth(d.getMonth() + f.months);
+    const last = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
+    d.setDate(Math.min(day, last));
+  }
+  return localYMD(d);
+};
+const inspectStatus = (plan) => {
+  if (!plan.nextDue) return { key: 'done', label: 'ตรวจครบแล้ว', color: 'gray', diff: null };
+  const diff = Math.round((new Date(plan.nextDue + 'T00:00:00') - new Date(localYMD() + 'T00:00:00')) / 86400000);
+  if (diff < 0)  return { key: 'overdue', label: `เลยกำหนด ${-diff} วัน`, color: 'red', diff };
+  if (diff === 0) return { key: 'today', label: 'ครบกำหนดวันนี้', color: 'yellow', diff };
+  if (diff <= 7) return { key: 'soon', label: `อีก ${diff} วัน`, color: 'yellow', diff };
+  return { key: 'ok', label: `อีก ${diff} วัน`, color: 'green', diff };
+};
+// แผนที่ผู้ใช้เห็นได้: admin/hr เห็นทั้งหมด, ผู้จัดการเห็นเฉพาะสาขาตัวเอง
+const visibleInspectPlans = (plans, user) =>
+  (plans || []).filter(p => user.role !== 'manager' || p.branchId === user.branchId);
+
+const AssetInspectionPlanModal = ({ open, onClose, assets, setAssets, branches, employees, user }) => {
+  const { settings, setSettings, addToast } = useApp();
+  const [editing, setEditing] = useState(null);      // null | 'new' | plan
+  const [form, setForm] = useState(null);
+  const [assetSearch, setAssetSearch] = useState('');
+  const [recording, setRecording] = useState(null);  // plan ที่กำลังบันทึกผลตรวจ
+  const [rec, setRec] = useState({ date: '', result: 'ok', note: '' });
+  const [history, setHistory] = useState(null);
+
+  const canManage = user.role === 'admin' || user.role === 'hr';
+  const plans = visibleInspectPlans(settings && settings.assetInspections, user);
+  const scopedAssets = assets.filter(a => user.role !== 'manager' || a.branchId === user.branchId);
+  const canRecord = (p) => canManage || user.role === 'manager' || (p.assigneeId && p.assigneeId === user.empId);
+
+  const saveList = async (list) => {
+    setSettings({ ...settings, assetInspections: list });
+    if (api.enabled()) {
+      try { await api.post('saveSettingsKey', { key: 'assetInspections', data: list }); }
+      catch (err) { addToast('error', 'บันทึกไม่สำเร็จ: ' + err.message); }
+    }
+  };
+  const allPlans = (settings && settings.assetInspections) || [];
+
+  const openForm = (plan) => {
+    setAssetSearch('');
+    if (plan) {
+      setEditing(plan);
+      setForm({ ...plan });
+    } else {
+      setEditing('new');
+      setForm({
+        id: '', title: '', frequency: 'monthly', nextDue: localYMD(), assigneeId: '',
+        branchId: user.role === 'manager' ? (user.branchId || '') : '',
+        assetIds: [], checklist: '', note: '', logs: [], lastCheck: '',
+      });
+    }
+  };
+
+  const pickable = form ? scopedAssets.filter(a => {
+    if (form.branchId && a.branchId !== form.branchId) return false;
+    if (assetSearch) {
+      const q = assetSearch.toLowerCase();
+      return [a.code, a.name, a.brand, a.owner].some(v => String(v || '').toLowerCase().includes(q));
+    }
+    return true;
+  }) : [];
+
+  const toggleAsset = (id) => setForm(f => ({
+    ...f, assetIds: f.assetIds.includes(id) ? f.assetIds.filter(x => x !== id) : [...f.assetIds, id],
+  }));
+
+  const submitForm = async (e) => {
+    e.preventDefault();
+    if (!form.title.trim()) return alert('กรุณาระบุชื่อแผนตรวจเช็ก');
+    if (!form.assetIds.length) return alert('กรุณาเลือกอุปกรณ์อย่างน้อย 1 รายการ');
+    if (!form.nextDue) return alert('กรุณาระบุวันที่ตรวจ');
+    const item = { ...form, title: form.title.trim(), id: form.id || `INSP${Date.now()}` };
+    const list = editing === 'new' ? [...allPlans, item] : allPlans.map(p => p.id === item.id ? item : p);
+    await saveList(list);
+    addToast('success', editing === 'new' ? 'เพิ่มแผนตรวจเช็กเรียบร้อย' : 'บันทึกแผนตรวจเช็กเรียบร้อย');
+    setEditing(null); setForm(null);
+  };
+
+  const deletePlan = async (p) => {
+    if (!confirm(`ลบแผน "${p.title}" ?\n(ประวัติการตรวจของแผนนี้จะถูกลบด้วย)`)) return;
+    await saveList(allPlans.filter(x => x.id !== p.id));
+    addToast('success', 'ลบแผนตรวจเช็กเรียบร้อย');
+  };
+
+  const startRecord = (p) => {
+    setRecording(p);
+    setRec({ date: localYMD(), result: 'ok', note: '' });
+  };
+
+  const submitRecord = async (e) => {
+    e.preventDefault();
+    const p = recording;
+    const log = {
+      id: `LOG${Date.now()}`, date: rec.date, result: rec.result, note: rec.note.trim(),
+      byId: user.empId || '', byName: user.name || user.username || '',
+    };
+    const updated = {
+      ...p,
+      logs: [...(p.logs || []), log],
+      lastCheck: rec.date,
+      nextDue: nextInspectDate(rec.date, p.frequency),
+    };
+    await saveList(allPlans.map(x => x.id === p.id ? updated : x));
+    // อัปเดตวันตรวจล่าสุดของอุปกรณ์ในแผน
+    const ids = new Set(p.assetIds || []);
+    const touched = assets.filter(a => ids.has(a.id)).map(a => ({ ...a, lastCheck: rec.date }));
+    if (touched.length) {
+      setAssets(assets.map(a => ids.has(a.id) ? { ...a, lastCheck: rec.date } : a));
+      if (api.enabled()) {
+        (async () => { for (const a of touched) { try { await api.post('saveAsset', { data: a }); } catch (err) {} } })();
+      }
+    }
+    addToast('success', rec.result === 'issue' ? 'บันทึกผลตรวจ (พบปัญหา) เรียบร้อย' : 'บันทึกผลตรวจเรียบร้อย');
+    setRecording(null);
+  };
+
+  const empName = (id) => { const e = employees.find(x => x.id === id); return e ? `${e.firstName} ${e.lastName}` : '-'; };
+  const counts = {
+    overdue: plans.filter(p => ['overdue', 'today'].includes(inspectStatus(p).key)).length,
+    soon:    plans.filter(p => inspectStatus(p).key === 'soon').length,
+  };
+
+  return (
+    <>
+      <Modal open={open} onClose={onClose} title="แผนตรวจเช็กอุปกรณ์" size="xl">
+        <div className="flex items-center justify-between gap-3 mb-4 flex-wrap">
+          <div className="flex gap-2 text-sm">
+            <Badge color="blue">ทั้งหมด {plans.length} แผน</Badge>
+            <Badge color="red">ถึงกำหนด/เลยกำหนด {counts.overdue}</Badge>
+            <Badge color="yellow">ใกล้ครบกำหนด (7 วัน) {counts.soon}</Badge>
+          </div>
+          {canManage && <Button icon="plus" onClick={() => openForm(null)}>เพิ่มแผนตรวจเช็ก</Button>}
+        </div>
+
+        {plans.length === 0 ? (
+          <Empty icon="calendar" title="ยังไม่มีแผนตรวจเช็กอุปกรณ์"
+            desc={canManage ? "คลิก 'เพิ่มแผนตรวจเช็ก' เพื่อกำหนดรอบและอุปกรณ์ที่ต้องตรวจ" : 'ยังไม่มีแผนตรวจเช็กในสาขาของคุณ'} />
+        ) : (
+          <div className="overflow-x-auto border border-ink-100 rounded-xl">
+            <table className="w-full text-sm">
+              <thead className="bg-ink-50 text-ink-600 text-left">
+                <tr>
+                  <th className="px-4 py-3 font-medium">แผน</th>
+                  <th className="px-4 py-3 font-medium">รอบ</th>
+                  <th className="px-4 py-3 font-medium">ตรวจครั้งถัดไป</th>
+                  <th className="px-4 py-3 font-medium">ตรวจล่าสุด</th>
+                  <th className="px-4 py-3 font-medium">ผู้รับผิดชอบ</th>
+                  <th className="px-4 py-3 font-medium text-right">จัดการ</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-ink-100">
+                {plans.slice().sort((a, b) => String(a.nextDue || '9999').localeCompare(String(b.nextDue || '9999'))).map(p => {
+                  const st = inspectStatus(p);
+                  const br = branches.find(b => b.id === p.branchId);
+                  const freq = INSPECT_FREQ.find(f => f.id === p.frequency);
+                  const lastLog = (p.logs || [])[(p.logs || []).length - 1];
+                  return (
+                    <tr key={p.id} className="hover:bg-flow-50/40">
+                      <td className="px-4 py-3">
+                        <div className="font-medium text-ink-900">{p.title}</div>
+                        <div className="text-xs text-ink-500">{(p.assetIds || []).length} รายการ · {br ? br.name : 'ทุกสาขา'}</div>
+                      </td>
+                      <td className="px-4 py-3 text-xs text-ink-600">{freq ? freq.label : '-'}</td>
+                      <td className="px-4 py-3">
+                        <div className="text-ink-900">{p.nextDue ? fmtDate(p.nextDue) : '-'}</div>
+                        <Badge color={st.color}>{st.label}</Badge>
+                      </td>
+                      <td className="px-4 py-3 text-xs text-ink-600">
+                        {p.lastCheck ? fmtDate(p.lastCheck) : '-'}
+                        {lastLog && <div><Badge color={lastLog.result === 'issue' ? 'red' : 'green'}>{lastLog.result === 'issue' ? 'พบปัญหา' : 'ปกติ'}</Badge></div>}
+                      </td>
+                      <td className="px-4 py-3 text-xs text-ink-600">{p.assigneeId ? empName(p.assigneeId) : '-'}</td>
+                      <td className="px-4 py-3 text-right">
+                        <div className="inline-flex gap-1 items-center">
+                          {canRecord(p) && p.nextDue && (
+                            <Button size="sm" variant="outline" icon="check" onClick={() => startRecord(p)}>บันทึกผลตรวจ</Button>
+                          )}
+                          <button onClick={() => setHistory(p)} className="p-1.5 rounded-lg text-ink-500 hover:bg-flow-50 hover:text-flow-700" title="ประวัติการตรวจ">
+                            <Icon name="eye" className="w-4 h-4" />
+                          </button>
+                          {canManage && (
+                            <>
+                              <button onClick={() => openForm(p)} className="p-1.5 rounded-lg text-ink-500 hover:bg-flow-50 hover:text-flow-700" title="แก้ไข">
+                                <Icon name="edit" className="w-4 h-4" />
+                              </button>
+                              <button onClick={() => deletePlan(p)} className="p-1.5 rounded-lg text-ink-500 hover:bg-red-50 hover:text-red-600" title="ลบ">
+                                <Icon name="trash" className="w-4 h-4" />
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Modal>
+
+      {/* ฟอร์มสร้าง/แก้ไขแผน */}
+      <Modal open={!!form} onClose={() => { setEditing(null); setForm(null); }}
+        title={editing === 'new' ? 'เพิ่มแผนตรวจเช็กอุปกรณ์' : 'แก้ไขแผนตรวจเช็กอุปกรณ์'} size="lg">
+        {form && (
+          <form onSubmit={submitForm} className="space-y-4">
+            <div>
+              <label className="block text-sm font-medium text-ink-700 mb-1.5">ชื่อแผน <span className="text-red-500">*</span></label>
+              <Input value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} placeholder="เช่น ตรวจเช็กคอมพิวเตอร์ประจำเดือน" />
+            </div>
+            <div className="grid md:grid-cols-3 gap-3">
+              <div>
+                <label className="block text-sm font-medium text-ink-700 mb-1.5">รอบการตรวจ</label>
+                <Select value={form.frequency} onChange={(e) => setForm({ ...form, frequency: e.target.value })}>
+                  {INSPECT_FREQ.map(f => <option key={f.id} value={f.id}>{f.label}</option>)}
+                </Select>
+              </div>
+              <div>
+                <label className="block text-sm font-medium text-ink-700 mb-1.5">ตรวจครั้งถัดไป <span className="text-red-500">*</span></label>
+                <Input type="date" value={form.nextDue || ''} onChange={(e) => setForm({ ...form, nextDue: e.target.value })} />
+              </div>
+              <div>
+                <label className="block text-sm font-medium text-ink-700 mb-1.5">ผู้รับผิดชอบ</label>
+                <Select value={form.assigneeId || ''} onChange={(e) => setForm({ ...form, assigneeId: e.target.value })}>
+                  <option value="">— ไม่ระบุ —</option>
+                  {employees.filter(e => e.status !== 'inactive' && (user.role !== 'manager' || e.branchId === user.branchId)).map(e => (
+                    <option key={e.id} value={e.id}>{e.firstName} {e.lastName}</option>
+                  ))}
+                </Select>
+              </div>
+            </div>
+
+            <div>
+              <div className="flex items-center justify-between mb-1.5 flex-wrap gap-2">
+                <label className="block text-sm font-medium text-ink-700">
+                  อุปกรณ์ที่ต้องตรวจ <span className="text-red-500">*</span>
+                  <span className="text-ink-400 font-normal"> (เลือกแล้ว {form.assetIds.length} รายการ)</span>
+                </label>
+                <div className="flex gap-2 text-xs">
+                  <button type="button" className="text-flow-700 hover:underline"
+                    onClick={() => setForm(f => ({ ...f, assetIds: Array.from(new Set([...f.assetIds, ...pickable.map(a => a.id)])) }))}>
+                    เลือกทั้งหมดที่แสดง
+                  </button>
+                  <button type="button" className="text-ink-500 hover:underline" onClick={() => setForm(f => ({ ...f, assetIds: [] }))}>ล้างที่เลือก</button>
+                </div>
+              </div>
+              <div className="grid md:grid-cols-2 gap-3 mb-2">
+                {user.role !== 'manager' ? (
+                  <Select value={form.branchId || ''} onChange={(e) => setForm({ ...form, branchId: e.target.value })}>
+                    <option value="">ทุกสาขา</option>
+                    {branches.map(b => <option key={b.id} value={b.id}>{b.name}</option>)}
+                  </Select>
+                ) : <div />}
+                <Input icon="search" placeholder="ค้นหา รหัส/ชื่อ/ยี่ห้อ..." value={assetSearch} onChange={(e) => setAssetSearch(e.target.value)} />
+              </div>
+              <div className="border border-ink-200 rounded-xl max-h-56 overflow-y-auto divide-y divide-ink-100">
+                {pickable.length === 0 ? (
+                  <div className="p-4 text-sm text-ink-400 text-center">ไม่พบอุปกรณ์</div>
+                ) : pickable.map(a => (
+                  <label key={a.id} className="flex items-center gap-3 px-3 py-2 hover:bg-flow-50/40 cursor-pointer text-sm">
+                    <input type="checkbox" checked={form.assetIds.includes(a.id)} onChange={() => toggleAsset(a.id)} />
+                    <code className="text-xs font-mono text-brand-700 bg-brand-50 px-1.5 py-0.5 rounded">{a.code || '-'}</code>
+                    <span className="text-ink-900">{a.name}</span>
+                    {a.brand && <span className="text-xs text-ink-500">{a.brand}</span>}
+                  </label>
+                ))}
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-sm font-medium text-ink-700 mb-1.5">รายการที่ต้องตรวจ (Checklist)</label>
+              <Textarea rows={3} value={form.checklist || ''} onChange={(e) => setForm({ ...form, checklist: e.target.value })}
+                placeholder={'เช่น\n- เปิดเครื่องได้ปกติ\n- ตรวจสภาพภายนอก/สายไฟ\n- อัปเดตโปรแกรมและแอนตี้ไวรัส'} />
+            </div>
+            <div>
+              <label className="block text-sm font-medium text-ink-700 mb-1.5">หมายเหตุ</label>
+              <Input value={form.note || ''} onChange={(e) => setForm({ ...form, note: e.target.value })} />
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <Button type="button" variant="secondary" onClick={() => { setEditing(null); setForm(null); }}>ยกเลิก</Button>
+              <Button type="submit">บันทึกแผน</Button>
+            </div>
+          </form>
+        )}
+      </Modal>
+
+      {/* บันทึกผลตรวจ */}
+      <Modal open={!!recording} onClose={() => setRecording(null)} title="บันทึกผลการตรวจเช็ก" size="md">
+        {recording && (
+          <form onSubmit={submitRecord} className="space-y-4">
+            <div className="p-3 rounded-xl bg-flow-50 text-sm">
+              <div className="font-medium text-ink-900">{recording.title}</div>
+              <div className="text-xs text-ink-600">{(recording.assetIds || []).length} รายการ · ตรวจ{(INSPECT_FREQ.find(f => f.id === recording.frequency) || {}).label || ''}</div>
+              {recording.checklist && <pre className="mt-2 text-xs text-ink-700 whitespace-pre-wrap font-sans">{recording.checklist}</pre>}
+            </div>
+            <div className="grid md:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-sm font-medium text-ink-700 mb-1.5">วันที่ตรวจ</label>
+                <Input type="date" required value={rec.date} onChange={(e) => setRec({ ...rec, date: e.target.value })} />
+              </div>
+              <div>
+                <label className="block text-sm font-medium text-ink-700 mb-1.5">ผลการตรวจ</label>
+                <Select value={rec.result} onChange={(e) => setRec({ ...rec, result: e.target.value })}>
+                  <option value="ok">ปกติ</option>
+                  <option value="issue">พบปัญหา</option>
+                </Select>
+              </div>
+            </div>
+            <div>
+              <label className="block text-sm font-medium text-ink-700 mb-1.5">บันทึกเพิ่มเติม {rec.result === 'issue' && <span className="text-red-500">(ระบุปัญหาที่พบ)</span>}</label>
+              <Textarea rows={3} value={rec.note} onChange={(e) => setRec({ ...rec, note: e.target.value })} />
+            </div>
+            {recording.frequency !== 'once' && rec.date && (
+              <div className="text-xs text-ink-500">ระบบจะตั้งวันตรวจครั้งถัดไปเป็น {fmtDate(nextInspectDate(rec.date, recording.frequency))}</div>
+            )}
+            <div className="flex justify-end gap-2">
+              <Button type="button" variant="secondary" onClick={() => setRecording(null)}>ยกเลิก</Button>
+              <Button type="submit" icon="check">บันทึกผล</Button>
+            </div>
+          </form>
+        )}
+      </Modal>
+
+      {/* ประวัติการตรวจ */}
+      <Modal open={!!history} onClose={() => setHistory(null)} title={history ? `ประวัติการตรวจ — ${history.title}` : ''} size="md">
+        {history && (() => {
+          const cur = allPlans.find(p => p.id === history.id) || history;
+          const logs = (cur.logs || []).slice().reverse();
+          const names = (cur.assetIds || []).map(id => assets.find(a => a.id === id)).filter(Boolean);
+          return (
+            <div className="space-y-4">
+              <div>
+                <div className="text-xs text-ink-500 mb-1">อุปกรณ์ในแผน ({names.length} รายการ)</div>
+                <div className="flex flex-wrap gap-1.5">
+                  {names.map(a => <Badge key={a.id} color="blue">{a.code ? `${a.code} · ` : ''}{a.name}</Badge>)}
+                </div>
+              </div>
+              {logs.length === 0 ? (
+                <div className="text-sm text-ink-400 text-center py-6">ยังไม่มีประวัติการตรวจ</div>
+              ) : (
+                <div className="space-y-2">
+                  {logs.map(l => (
+                    <div key={l.id} className="p-3 rounded-xl border border-ink-100">
+                      <div className="flex items-center justify-between">
+                        <span className="text-sm font-medium text-ink-900">{fmtDate(l.date)}</span>
+                        <Badge color={l.result === 'issue' ? 'red' : 'green'}>{l.result === 'issue' ? 'พบปัญหา' : 'ปกติ'}</Badge>
+                      </div>
+                      <div className="text-xs text-ink-500 mt-0.5">ผู้ตรวจ: {l.byName || '-'}</div>
+                      {l.note && <div className="text-sm text-ink-700 mt-1 whitespace-pre-wrap">{l.note}</div>}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          );
+        })()}
+      </Modal>
+    </>
   );
 };
 
