@@ -6042,9 +6042,11 @@ const DEFAULT_WARN_ENDING = 'จึงเรียนมาเพื่อทร
 const escWarn = (v) => String(v == null ? '' : v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
 // แปลงข้อความหลายย่อหน้า (ขึ้นบรรทัดใหม่ = ย่อหน้าใหม่) เป็น <p>
 const warnParas = (text) => String(text || '').split(/\n+/).map(t => t.trim()).filter(Boolean)
-  .map(t => splitThaiParas(escWarn(t))).join('');
+  .map(t => `<p>${escWarn(t)}</p>`).join('');
 
 const printWarning = (emp, warning, settings, branches) => {
+  // ย่อหน้าละ 1 <p> (การตัดบรรทัดจัดการโดย freezeLines ตอนสร้าง PDF)
+  const splitThaiParas = (t) => `<p>${t}</p>`;
   const S = 'scr' + 'ipt';
   const branch = branches.find(b => b.id === emp.branchId);
   const monthLabel = (() => {
@@ -6062,9 +6064,9 @@ const printWarning = (emp, warning, settings, branches) => {
   const subjectText = isCustom ? (warning.subject || 'การกระทำผิดระเบียบบริษัท') : 'การมาปฏิบัติงานสาย';
   const boxHtml = isCustom
     ? `<div class="warn-reason">${escWarn(warning.subject || 'พบว่าท่านกระทำผิดระเบียบของบริษัท')}</div>
-       ${warning.detail ? `<div style="margin-top:6px;font-size:14px;color:#444;white-space:pre-line">${escWarn(warning.detail)}</div>` : ''}`
+       ${warning.detail ? String(warning.detail).split(/\n+/).filter(t => t.trim()).map(t => `<div class="detail">${escWarn(t.trim())}</div>`).join('') : ''}`
     : `<div class="warn-reason">พบว่าท่านมาปฏิบัติงานสายจำนวน ${warning.lateCount} ครั้ง ในเดือน${monthLabel}</div>
-       <div style="margin-top:6px;font-size:14px;color:#666">ซึ่งเกินเกณฑ์ที่บริษัทกำหนด (${warning.threshold} ครั้งต่อเดือน)</div>`;
+       <div class="detail">ซึ่งเกินเกณฑ์ที่บริษัทกำหนด (${warning.threshold} ครั้งต่อเดือน)</div>`;
   const bodyPara = (warning.bodyText && warning.bodyText.trim())
     ? warnParas(warning.bodyText)
     : isCustom
@@ -6098,31 +6100,34 @@ const printWarning = (emp, warning, settings, branches) => {
       .btn-close { background:#fff; color:#333; }
       .btn-close:hover { background:#f1f5f9; }
       .sheet-wrap { padding:24px; display:flex; justify-content:center; }
-      .page { width:210mm; min-height:297mm; background:#fff; padding:20mm 22mm; position:relative; box-shadow:0 4px 20px rgba(0,0,0,.15); }
-      .head { display:flex; align-items:center; gap:14px; border-bottom:3px solid #0B2A4A; padding-bottom:12px; margin-bottom:6px; }
-      .head img { width:56px; height:auto; }
-      .company { font-size:18px; font-weight:700; color:#0B2A4A; }
-      .company small { display:block; font-size:12px; font-weight:400; color:#555; margin-top:2px; }
-      .doc-no { text-align:right; font-size:13px; color:#666; margin-bottom:16px; }
-      h1 { text-align:center; font-size:22px; color:#0B2A4A; margin:16px 0 6px; }
-      .sub { text-align:center; color:#b91c1c; font-weight:600; margin-bottom:20px; font-size:15px; }
-      .row { margin-bottom:8px; }
-      .label { font-weight:600; display:inline-block; min-width:120px; }
-      .box { background:#fef2f2; border:1px solid #fecaca; border-radius:8px; padding:14px 18px; margin:16px 0; }
+      /* หน้า A4 ตายตัว — ถ้าเนื้อหายาว จะย่อขนาดตัวอักษรอัตโนมัติให้พอดี 1 หน้า */
+      .page { width:210mm; height:297mm; overflow:hidden; background:#fff; padding:16mm 20mm 12mm; position:relative; box-shadow:0 4px 20px rgba(0,0,0,.15); font-size:15px; }
+      .inner { line-height:1.6; }
+      .head { display:flex; align-items:center; gap:.9em; border-bottom:3px solid #0B2A4A; padding-bottom:.7em; margin-bottom:.4em; }
+      .head img { width:3.6em; height:auto; }
+      .company { font-size:1.2em; font-weight:700; color:#0B2A4A; line-height:1.35; }
+      .company small { display:block; font-size:.68em; font-weight:400; color:#555; margin-top:2px; }
+      .doc-no { text-align:right; font-size:.87em; color:#666; margin-bottom:.6em; line-height:1.5; }
+      h1 { text-align:center; font-size:1.45em; color:#0B2A4A; margin:.4em 0 .15em; line-height:1.4; }
+      .sub { text-align:center; color:#b91c1c; font-weight:600; margin-bottom:.9em; }
+      .row { margin-bottom:.25em; }
+      .label { font-weight:600; display:inline-block; min-width:8em; }
+      .box { background:#fef2f2; border:1px solid #fecaca; border-radius:8px; padding:.7em 1.1em; margin:.8em 0; }
       .warn-reason { font-weight:600; color:#b91c1c; }
-      p { margin-bottom:10px; text-align:left; line-height:1.9; }
-      .sign { display:flex; justify-content:space-between; margin-top:40px; }
+      .detail { margin-top:.3em; font-size:.93em; color:#444; }
+      p { margin-bottom:.55em; text-align:left; line-height:1.75; text-indent:2.5em; }
+      .sign { display:flex; justify-content:space-between; margin-top:1.6em; }
       .sign-box { text-align:center; width:45%; }
-      .sign-slot { position:relative; height:52px; }
-      .sign-slot img { position:absolute; bottom:-2px; left:50%; transform:translateX(-50%); width:52px; height:auto; }
-      .sign-line { border-top:1px solid #333; padding-top:6px; }
-      .ack { margin-top:28px; padding-top:16px; border-top:1px dashed #ccc; font-size:13px; color:#555; }
+      .sign-slot { position:relative; height:3.6em; }
+      .sign-slot img { position:absolute; bottom:-2px; left:50%; transform:translateX(-50%); height:3.8em; width:auto; }
+      .sign-line { border-top:1px solid #333; padding-top:.35em; }
+      .ack { margin-top:1.4em; padding-top:.8em; border-top:1px dashed #ccc; font-size:.87em; color:#555; }
+      @page { size:A4; margin:0; }
       @media print {
-        body { background:#fff; }
+        html, body { background:#fff; }
         .toolbar { display:none; }
-        .sheet-wrap { padding:0; }
-        .page { box-shadow:none; width:auto; min-height:auto; padding:16mm 20mm; }
-        @page { size:A4; margin:0; }
+        .sheet-wrap { padding:0; display:block; }
+        .page { box-shadow:none; margin:0; }
       }
     </style></head><body>
       <div class="toolbar">
@@ -6131,7 +6136,7 @@ const printWarning = (emp, warning, settings, branches) => {
         <button class="btn-close" onclick="window.close()">✕ ปิด</button>
       </div>
       <div class="sheet-wrap">
-        <div class="page" id="warn-page">
+        <div class="page" id="warn-page"><div class="inner" id="warn-inner">
           <div class="head">
             <img src="${LOGO_EAGLE}" alt="FFC" />
             <div class="company">${settings.companyName || 'บริษัท ฟรีด้อมโฟล เทรดดิ้ง จำกัด'}
@@ -6175,16 +6180,53 @@ const printWarning = (emp, warning, settings, branches) => {
           <div class="ack">
             ข้าพเจ้าได้รับทราบหนังสือเตือนฉบับนี้แล้ว &nbsp;&nbsp; วันที่ ............/............/............
           </div>
-        </div>
+        </div></div>
       </div>
       <${S}>
+        // ย่อขนาดตัวอักษรทั้งหน้าจนเนื้อหาพอดี A4 หน้าเดียว
+        function fitPage() {
+          var page = document.getElementById('warn-page'), inner = document.getElementById('warn-inner');
+          var fs = 15; page.style.fontSize = fs + 'px';
+          var avail = function () { var cs = getComputedStyle(page); return page.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom); };
+          while (inner.scrollHeight > avail() && fs > 10) { fs -= 0.25; page.style.fontSize = fs + 'px'; }
+        }
+        // ล็อกการตัดบรรทัดภาษาไทยตามที่เบราว์เซอร์แสดงจริง (ใส่ <br> ทุกจุดขึ้นบรรทัด)
+        // เพื่อไม่ให้ตัวสร้าง PDF ตัดบรรทัดเองจนข้อความซ้อนทับกัน
+        function freezeLines(root) {
+          var blocks = root.querySelectorAll('p, .warn-reason, .detail, .company small, .ack');
+          Array.prototype.forEach.call(blocks, function (el) {
+            if (el.getAttribute('data-frozen')) return;
+            var walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT, null, false);
+            var nodes = [], n; while ((n = walker.nextNode())) nodes.push(n);
+            var breaks = [], lastTop = null, range = document.createRange();
+            nodes.forEach(function (tn) {
+              var t = tn.nodeValue;
+              for (var i = 0; i < t.length; i++) {
+                range.setStart(tn, i); range.setEnd(tn, i + 1);
+                var rects = range.getClientRects(); if (!rects.length) continue;
+                var top = Math.round(rects[0].top);
+                if (lastTop !== null && top > lastTop + 3) breaks.push({ node: tn, offset: i });
+                lastTop = top;
+              }
+            });
+            for (var k = breaks.length - 1; k >= 0; k--) {
+              var bk = breaks[k];
+              var after = bk.node.splitText(bk.offset);
+              after.parentNode.insertBefore(document.createElement('br'), after);
+            }
+            el.style.whiteSpace = 'nowrap';
+            el.setAttribute('data-frozen', '1');
+          });
+        }
+        function ready(fn) { if (document.fonts && document.fonts.ready) document.fonts.ready.then(fn).catch(fn); else setTimeout(fn, 300); }
+        window.addEventListener('load', function () { ready(fitPage); });
+        window.addEventListener('beforeprint', fitPage);
         function downloadPDF() {
           var el = document.getElementById('warn-page');
           var wrap = el.parentElement;
           var prev = { minHeight: el.style.minHeight, boxShadow: el.style.boxShadow, margin: el.style.margin };
           var prevWrap = { padding: wrap.style.padding, justifyContent: wrap.style.justifyContent, display: wrap.style.display };
           var prevBodyBg = document.body.style.background;
-          el.style.minHeight = 'auto';
           el.style.boxShadow = 'none';
           el.style.margin = '0';
           wrap.style.padding = '0';
@@ -6200,6 +6242,7 @@ const printWarning = (emp, warning, settings, branches) => {
             pagebreak: { mode: ['avoid-all', 'css', 'legacy'] }
           };
           var restore = function() {
+            el.style.height = '';
             el.style.minHeight = prev.minHeight;
             el.style.boxShadow = prev.boxShadow;
             el.style.margin = prev.margin;
@@ -6209,6 +6252,10 @@ const printWarning = (emp, warning, settings, branches) => {
             document.body.style.background = prevBodyBg;
           };
           var run = function() {
+            fitPage();
+            freezeLines(el);
+            // ลดความสูงเล็กน้อยกันเศษปัดเศษล้นเป็นหน้าว่างหน้าที่ 2
+            el.style.height = '296mm';
             if (window.html2pdf) {
               window.html2pdf().set(opt).from(el).save().then(restore).catch(restore);
             } else {
