@@ -572,6 +572,7 @@ const FIELD_MAP = {
     ssoAmount: 'sso_amount', gyosAmount: 'gyos_amount', mealAllowance: 'meal_allowance',
     bankName: 'bank_name', bankAccount: 'bank_account', bankAccountName: 'bank_account_name',
     nationalId: 'national_id', address: 'address',
+    nameEn: 'name_en', positionEn: 'position_en',
   },
   attendance: {
     employeeId: 'employee_id', checkIn: 'check_in', checkOut: 'check_out',
@@ -4067,7 +4068,7 @@ const EmployeeFormModal = ({ open, onClose, editing, onSave, existingIds, hasHis
     salaryType: 'monthly', baseSalary: '', specialAllowance: '',
     ssoAmount: '', gyosAmount: '', mealAllowance: '',
     bankName: '', bankAccount: '', bankAccountName: '',
-    nationalId: '', address: '',
+    nationalId: '', address: '', nameEn: '', positionEn: '',
     leaveQuotaOverride: {}, photo: '',
   });
   const [showQuota, setShowQuota] = useState(false);
@@ -4235,6 +4236,10 @@ const EmployeeFormModal = ({ open, onClose, editing, onSave, existingIds, hasHis
             <Input value={form.nickname || ''} onChange={(e) => setForm({ ...form, nickname: e.target.value })} placeholder="เช่น ต้น, ฝ้าย" />
           </div>
           <div>
+            <label className="block text-sm font-medium text-ink-700 mb-1.5">ชื่อ-นามสกุล (อังกฤษ) <span className="text-ink-400 font-normal">สำหรับใบรับรอง</span></label>
+            <Input value={form.nameEn || ''} onChange={(e) => setForm({ ...form, nameEn: e.target.value })} placeholder="เช่น Miss Pranom Krikray" />
+          </div>
+          <div>
             <label className="block text-sm font-medium text-ink-700 mb-1.5">สาขา</label>
             <Select value={form.branchId} onChange={(e) => setForm({ ...form, branchId: e.target.value })}>
               {branches.map(b => <option key={b.id} value={b.id}>{b.name}</option>)}
@@ -4249,6 +4254,10 @@ const EmployeeFormModal = ({ open, onClose, editing, onSave, existingIds, hasHis
           <div>
             <label className="block text-sm font-medium text-ink-700 mb-1.5">ตำแหน่ง</label>
             <Input value={form.position} onChange={(e) => setForm({ ...form, position: e.target.value })} required />
+          </div>
+          <div>
+            <label className="block text-sm font-medium text-ink-700 mb-1.5">ตำแหน่ง (อังกฤษ) <span className="text-ink-400 font-normal">สำหรับใบรับรอง</span></label>
+            <Input value={form.positionEn || ''} onChange={(e) => setForm({ ...form, positionEn: e.target.value })} placeholder="เช่น Marketing Officer" />
           </div>
           <div>
             <label className="block text-sm font-medium text-ink-700 mb-1.5">สถานะ</label>
@@ -6023,6 +6032,18 @@ const splitThaiChunks = (text, maxChars = 195) => {
 const splitThaiParas = (text, maxChars = 195) =>
   splitThaiChunks(text, maxChars).map(c => `<p>${c}</p>`).join('');
 
+/* ข้อความเริ่มต้นของใบเตือน (แก้ไขได้ทุกส่วนตอนสร้างใบเตือน) */
+const defaultWarnBody = (subject) =>
+  `ตามที่บริษัทได้กำหนดระเบียบและข้อบังคับในการปฏิบัติงานสำหรับพนักงาน บริษัทตรวจสอบพบว่าท่าน${(subject || 'กระทำผิดระเบียบของบริษัท').trim()} ซึ่งส่งผลกระทบต่อการปฏิบัติงานและถือเป็นการไม่ปฏิบัติตามระเบียบของบริษัท`;
+const DEFAULT_WARN_CLOSING =
+  'บริษัทจึงออกหนังสือเตือนฉบับนี้ เพื่อให้ท่านปรับปรุงพฤติกรรมการทำงาน ปฏิบัติตามระเบียบของบริษัท และปฏิบัติหน้าที่ที่ได้รับมอบหมายอย่างเคร่งครัด\n\n'
+  + 'หากท่านยังคงกระทำผิดในลักษณะเดียวกัน หรือกระทำผิดระเบียบของบริษัทอีก บริษัทจะพิจารณาดำเนินการทางวินัยในขั้นต่อไปตามระเบียบและข้อบังคับของบริษัท';
+const DEFAULT_WARN_ENDING = 'จึงเรียนมาเพื่อทราบและถือปฏิบัติโดยเคร่งครัด';
+const escWarn = (v) => String(v == null ? '' : v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+// แปลงข้อความหลายย่อหน้า (ขึ้นบรรทัดใหม่ = ย่อหน้าใหม่) เป็น <p>
+const warnParas = (text) => String(text || '').split(/\n+/).map(t => t.trim()).filter(Boolean)
+  .map(t => splitThaiParas(escWarn(t))).join('');
+
 const printWarning = (emp, warning, settings, branches) => {
   const S = 'scr' + 'ipt';
   const branch = branches.find(b => b.id === emp.branchId);
@@ -6040,16 +6061,19 @@ const printWarning = (emp, warning, settings, branches) => {
   const isCustom = warning.type === 'custom';
   const subjectText = isCustom ? (warning.subject || 'การกระทำผิดระเบียบบริษัท') : 'การมาปฏิบัติงานสาย';
   const boxHtml = isCustom
-    ? `<div class="warn-reason">${warning.subject || 'พบว่าท่านกระทำผิดระเบียบของบริษัท'}</div>
-       ${warning.detail ? `<div style="margin-top:6px;font-size:14px;color:#444">${warning.detail}</div>` : ''}`
+    ? `<div class="warn-reason">${escWarn(warning.subject || 'พบว่าท่านกระทำผิดระเบียบของบริษัท')}</div>
+       ${warning.detail ? `<div style="margin-top:6px;font-size:14px;color:#444;white-space:pre-line">${escWarn(warning.detail)}</div>` : ''}`
     : `<div class="warn-reason">พบว่าท่านมาปฏิบัติงานสายจำนวน ${warning.lateCount} ครั้ง ในเดือน${monthLabel}</div>
        <div style="margin-top:6px;font-size:14px;color:#666">ซึ่งเกินเกณฑ์ที่บริษัทกำหนด (${warning.threshold} ครั้งต่อเดือน)</div>`;
-  const bodyPara = isCustom
-    ? splitThaiParas('ตามที่บริษัทได้กำหนดระเบียบและข้อบังคับในการปฏิบัติงานสำหรับพนักงาน บริษัทตรวจสอบพบว่าท่านมีการลางานบ่อยเกินสมควร ซึ่งส่งผลกระทบต่อการปฏิบัติงานและถือเป็นการไม่ปฏิบัติตามระเบียบของบริษัท')
+  const bodyPara = (warning.bodyText && warning.bodyText.trim())
+    ? warnParas(warning.bodyText)
+    : isCustom
+    ? warnParas(defaultWarnBody(warning.subject))
     : splitThaiParas('ตามที่บริษัทได้กำหนดระเบียบการปฏิบัติงานให้พนักงานมาปฏิบัติงานตรงตามเวลาที่กำหนดนั้น บริษัทตรวจสอบพบว่าท่านมาปฏิบัติงานสายเกินกว่าเกณฑ์ที่บริษัทกำหนดไว้ตามรายละเอียดข้างต้น');
-  const closingPara = isCustom
-    ? splitThaiParas('บริษัทจึงออกหนังสือเตือนฉบับนี้ เพื่อให้ท่านปรับปรุงพฤติกรรมการทำงาน ปฏิบัติตามระเบียบการลา และปฏิบัติหน้าที่ที่ได้รับมอบหมายอย่างเคร่งครัด')
-      + splitThaiParas('หากท่านยังคงกระทำผิดในลักษณะเดียวกัน หรือกระทำผิดระเบียบของบริษัทอีก บริษัทจะพิจารณาดำเนินการทางวินัยในขั้นต่อไปตามระเบียบและข้อบังคับของบริษัท')
+  const closingPara = (warning.closingText && warning.closingText.trim())
+    ? warnParas(warning.closingText)
+    : isCustom
+    ? warnParas(DEFAULT_WARN_CLOSING)
     : splitThaiParas('บริษัทจึงขอออกหนังสือเตือนฉบับนี้ เพื่อให้ท่านปรับปรุงแก้ไขการปฏิบัติงานให้ถูกต้องตามระเบียบของบริษัท หากท่านยังคงฝ่าฝืนหรือกระทำผิดซ้ำอีก บริษัทอาจพิจารณาดำเนินการทางวินัยในขั้นต่อไปตามระเบียบของบริษัท');
   const noteHtml = warning.note
     ? splitThaiParas(`หมายเหตุ: ${warning.note}`).replace('หมายเหตุ:', '<strong>หมายเหตุ:</strong>')
@@ -6133,7 +6157,7 @@ const printWarning = (emp, warning, settings, branches) => {
 
           ${noteHtml}
 
-          <p>จึงเรียนมาเพื่อทราบและถือปฏิบัติโดยเคร่งครัด</p>
+          ${warnParas((warning.endingText && warning.endingText.trim()) ? warning.endingText : DEFAULT_WARN_ENDING)}
 
           <div class="sign">
             <div class="sign-box">
@@ -6303,6 +6327,9 @@ const WarningPage = () => {
       detail: data.detail || '',
       reason: data.subject,
       note: data.note || '',
+      bodyText: data.bodyText || '',
+      closingText: data.closingText || '',
+      endingText: data.endingText || '',
       status: 'issued',
       createdAt: issueISO,
       approvedAt: issueISO,
@@ -6453,11 +6480,22 @@ const CustomWarningModal = ({ open, onClose, onSave, employees, branches }) => {
   const [detail, setDetail] = useState('');
   const [note, setNote] = useState('');
   const [issueDate, setIssueDate] = useState('');
+  const [bodyText, setBodyText] = useState('');
+  const [bodyTouched, setBodyTouched] = useState(false);   // แก้ย่อหน้าแรกเองแล้ว → ไม่ทับอัตโนมัติ
+  const [closingText, setClosingText] = useState(DEFAULT_WARN_CLOSING);
+  const [endingText, setEndingText] = useState(DEFAULT_WARN_ENDING);
+
+  // ย่อหน้าแรกเปลี่ยนตามเรื่อง/สาเหตุ จนกว่าจะแก้เอง
+  useEffect(() => {
+    if (!bodyTouched) setBodyText(defaultWarnBody(subject));
+  }, [subject, bodyTouched]);
 
   // reset เมื่อเปิด (วันที่ตั้งเป็นวันนี้เป็นค่าเริ่มต้น)
   useEffect(() => {
     if (open) {
       setEmployeeId(''); setBranchFilter('all'); setSubject(''); setDetail(''); setNote('');
+      setBodyTouched(false); setBodyText(defaultWarnBody(''));
+      setClosingText(DEFAULT_WARN_CLOSING); setEndingText(DEFAULT_WARN_ENDING);
       setIssueDate(new Date().toISOString().slice(0, 10));
     }
   }, [open]);
@@ -6478,7 +6516,8 @@ const CustomWarningModal = ({ open, onClose, onSave, employees, branches }) => {
   const handleSave = () => {
     if (!employeeId) { alert('กรุณาเลือกพนักงาน'); return; }
     if (!subject.trim()) { alert('กรุณาระบุเรื่อง/สาเหตุ'); return; }
-    onSave({ employeeId, subject: subject.trim(), detail: detail.trim(), note: note.trim(), issueDate });
+    onSave({ employeeId, subject: subject.trim(), detail: detail.trim(), note: note.trim(), issueDate,
+      bodyText: bodyText.trim(), closingText: closingText.trim(), endingText: endingText.trim() });
   };
 
   return (
@@ -6531,6 +6570,28 @@ const CustomWarningModal = ({ open, onClose, onSave, employees, branches }) => {
         <div>
           <label className="block text-sm font-medium text-ink-700 mb-1.5">หมายเหตุ</label>
           <Input value={note} onChange={(e) => setNote(e.target.value)} placeholder="หมายเหตุเพิ่มเติม (ไม่บังคับ)" />
+        </div>
+
+        <div className="rounded-xl border border-ink-100 bg-ink-50/50 p-3 space-y-3">
+          <div className="flex items-center justify-between">
+            <div className="text-sm font-semibold text-ink-800">ข้อความในหนังสือเตือน <span className="font-normal text-ink-400">(แก้ไขได้ทุกส่วน · ขึ้นบรรทัดใหม่ = ย่อหน้าใหม่)</span></div>
+            <button type="button" className="text-xs text-flow-700 hover:underline"
+              onClick={() => { setBodyTouched(false); setBodyText(defaultWarnBody(subject)); setClosingText(DEFAULT_WARN_CLOSING); setEndingText(DEFAULT_WARN_ENDING); }}>
+              คืนค่าข้อความเริ่มต้น
+            </button>
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-ink-600 mb-1">ย่อหน้าที่ 1 — ข้อเท็จจริงที่พบ</label>
+            <Textarea rows={4} value={bodyText} onChange={(e) => { setBodyTouched(true); setBodyText(e.target.value); }} />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-ink-600 mb-1">ย่อหน้าถัดไป — การดำเนินการ / บทลงโทษ</label>
+            <Textarea rows={5} value={closingText} onChange={(e) => setClosingText(e.target.value)} />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-ink-600 mb-1">ข้อความปิดท้าย</label>
+            <Input value={endingText} onChange={(e) => setEndingText(e.target.value)} />
+          </div>
         </div>
 
         <div className="flex gap-2 pt-2">
@@ -14460,150 +14521,249 @@ const TeamCalendarPage = () => {
 /* ═══════════════════════════════════════════════════════════
    MY INFO — Self-Service พนักงานดูข้อมูลตัวเอง
 ═══════════════════════════════════════════════════════════ */
-/* ── พิมพ์ใบรับรองการทำงาน (ตามฟอร์มมาตรฐาน) ── */
-const printCertificate = (emp, settings, req, branches) => {
+/* ── หนังสือรับรองการทำงาน (สองภาษา ไทย/อังกฤษ · A4 1 หน้า) ── */
+const buildCertificateHtml = (emp, settings, req, branches) => {
   const S = 'scr' + 'ipt';
-  const THAI_MONTHS_FULL = ['มกราคม','กุมภาพันธ์','มีนาคม','เมษายน','พฤษภาคม','มิถุนายน','กรกฎาคม','สิงหาคม','กันยายน','ตุลาคม','พฤศจิกายน','ธันวาคม'];
-  const fmtThaiDate = (iso) => {
-    try { const d = new Date(iso); return `${d.getDate()} ${THAI_MONTHS_FULL[d.getMonth()]} ${d.getFullYear() + 543}`; }
-    catch { return '-'; }
+  const esc = (v) => String(v == null ? '' : v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+  const TH_M = ['มกราคม','กุมภาพันธ์','มีนาคม','เมษายน','พฤษภาคม','มิถุนายน','กรกฎาคม','สิงหาคม','กันยายน','ตุลาคม','พฤศจิกายน','ธันวาคม'];
+  const EN_M = ['January','February','March','April','May','June','July','August','September','October','November','December'];
+  const parse = (iso) => {
+    if (!iso) return null;
+    const m = String(iso).match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    const d = m ? new Date(+m[1], +m[2] - 1, +m[3]) : new Date(iso);
+    return isNaN(d) ? null : d;
   };
+  const thDate = (iso) => { const d = parse(iso); return d ? `${d.getDate()} ${TH_M[d.getMonth()]} ${d.getFullYear() + 543}` : '-'; };
+  const enDate = (iso) => { const d = parse(iso); return d ? `${EN_M[d.getMonth()]} ${d.getDate()}, ${d.getFullYear()}` : '-'; };
+  const money = (n) => Number(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
   const companyTh = settings.companyName || 'บริษัท ฟรีด้อมโฟล เทรดดิ้ง จำกัด';
   const companyEn = settings.companyNameEn || 'FREEDOM FLOW TRADING CO., LTD.';
-  const fullName = `${emp.firstName} ${emp.lastName}`;
+  const addressTh = settings.address || '';
+  const addressEn = settings.addressEn || '';
+  const taxId     = settings.taxId || '';
+  const signerName = settings.certSignerName || 'นายฉัตรดนัย ลี้ฮะจือ';
+  const signerPos  = settings.certSignerPosition || 'ฝ่ายบุคคล / Human Resources';
+
+  const nameTh = `${emp.firstName || ''} ${emp.lastName || ''}`.trim();
+  const nameEn = (emp.nameEn || '').trim() || nameTh;
+  const posTh  = emp.position || '-';
+  const posEn  = (emp.positionEn || '').trim() || posTh;
   const startDate = emp.startDate || emp.hireDate || '';
-  const salaryType = emp.salaryType || 'monthly';
-  const baseSalary = Number(emp.baseSalary) || 0;
-  const salaryUnit = salaryType === 'daily' ? 'บาท/วัน' : salaryType === 'weekly' ? 'บาท/สัปดาห์' : 'บาท/เดือน';
-  const salary = baseSalary > 0
-    ? `${baseSalary.toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${salaryUnit}`
-    : '-';
   const branchName = (() => {
     const list = (branches && branches.length) ? branches
-      : (settings.branches && settings.branches.length) ? settings.branches : DEFAULT_BRANCHES;
+      : (settings.branches && settings.branches.length) ? settings.branches : (typeof DEFAULT_BRANCHES !== 'undefined' ? DEFAULT_BRANCHES : []);
     const b = list.find(x => x.id === emp.branchId);
     return b ? b.name : (emp.branchId || '-');
   })();
-  const fileName = `หนังสือรับรอง_${fullName}_${req.id}`;
 
-  const win = window.open('', '_blank');
-  if (!win) return;
-  win.document.write(`
-    <html><head><meta charset="utf-8"><title>${fileName}</title>
-    <${S} src="https://cdn.jsdelivr.net/npm/html2pdf.js@0.10.1/dist/html2pdf.bundle.min.js"></${S}>
-    <style>
-      @import url('https://fonts.googleapis.com/css2?family=Sarabun:wght@400;500;600;700&display=swap');
-      * { box-sizing: border-box; }
-      body { font-family: 'Sarabun','TH Sarabun New',sans-serif; color: #1a1a1a; margin: 0; background: #e5e7eb; font-size: 16px; line-height: 1.85; }
-      /* แถบปุ่มด้านบน (ไม่พิมพ์/ไม่อยู่ใน PDF) */
-      .toolbar { position: sticky; top: 0; background: #0B2A4A; padding: 12px 20px; display: flex; gap: 10px; justify-content: center; z-index: 10; box-shadow: 0 2px 8px rgba(0,0,0,.2); }
-      .toolbar button { font-family: 'Sarabun',sans-serif; font-size: 14px; font-weight: 600; padding: 9px 20px; border-radius: 8px; border: none; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; }
-      .btn-pdf { background: #fff; color: #0B2A4A; }
-      .btn-pdf:hover { background: #f1f5f9; }
-      .btn-print { background: transparent; color: #fff; border: 1px solid rgba(255,255,255,.4) !important; }
-      .btn-print:hover { background: rgba(255,255,255,.1); }
-      /* กระดาษ A4 พอดี 1 หน้า */
-      .sheet-wrap { padding: 24px; display: flex; justify-content: center; }
-      .page { width: 210mm; min-height: 297mm; background: #fff; padding: 22mm 22mm; position: relative; box-shadow: 0 4px 20px rgba(0,0,0,.15); }
-      .header { display: flex; align-items: center; gap: 14px; padding-bottom: 8px; }
-      .header img { width: 56px; height: auto; }
-      .header .co-th { font-size: 19px; font-weight: 700; color: #1a1a1a; line-height: 1.2; }
-      .header .co-en { font-size: 12px; color: #555; letter-spacing: .5px; }
-      .doc-date { text-align: right; margin: 30px 0 8px; font-size: 15px; }
-      .doc-title { text-align: center; font-size: 19px; font-weight: 700; text-decoration: underline; margin: 18px 0 34px; }
-      .body-text { text-indent: 56px; margin: 0 0 8px; }
-      .info-table { margin: 24px 0 24px 56px; }
-      .info-table td { padding: 6px 0; vertical-align: top; font-size: 16px; }
-      .info-table td.label { width: 130px; }
-      .info-table td.colon { width: 24px; }
-      .closing { text-indent: 56px; margin: 24px 0 0; }
-      .sign-block { margin-top: 54px; text-align: center; width: 320px; margin-left: auto; }
-      .sign-company { margin-bottom: 4px; font-size: 15px; }
-      .sign-img { height: 72px; margin: 2px auto; display: block; }
-      .sign-name { margin-top: 2px; font-size: 15px; }
-      .sign-role, .sign-dept { font-size: 14px; color: #333; }
-      .footer { margin-top: 40px; text-align: center; font-size: 12px; color: #999; border-top: 1px solid #eee; padding-top: 10px; }
-      @media print {
-        body { background: #fff; }
-        .toolbar { display: none; }
-        .sheet-wrap { padding: 0; }
-        .page { box-shadow: none; width: auto; min-height: auto; padding: 18mm 22mm; }
-      }
-    </style></head><body>
-    <div class="toolbar">
-      <button class="btn-pdf" onclick="downloadPDF()">⬇ ดาวน์โหลด PDF</button>
-      <button class="btn-print" onclick="window.print()">🖨 พิมพ์</button>
-    </div>
-    <div class="sheet-wrap">
-      <div class="page" id="cert-page">
-        <div class="header">
-          <img src="${LOGO_EAGLE}" alt="logo" />
-          <div>
-            <div class="co-th">${companyTh}</div>
-            <div class="co-en">${companyEn}</div>
-          </div>
+  // เลขที่เอกสาร: ลำดับใบที่อนุมัติในปีเดียวกัน เช่น 003 / 2026
+  const issueIso = req.approvedAt || new Date().toISOString();
+  const issueYear = (parse(issueIso) || new Date()).getFullYear();
+  const docNo = (() => {
+    if (req.docNo) return req.docNo;
+    const same = ((settings.certRequests) || [])
+      .filter(r => r.status === 'approved' && r.approvedAt && new Date(r.approvedAt).getFullYear() === issueYear)
+      .sort((a, b) => String(a.approvedAt).localeCompare(String(b.approvedAt)));
+    const idx = same.findIndex(r => r.id === req.id);
+    const n = idx >= 0 ? idx + 1 : same.length + 1;
+    return `${String(n).padStart(3, '0')} / ${issueYear}`;
+  })();
+
+  // รายละเอียดค่าตอบแทน
+  const st = emp.salaryType || 'monthly';
+  const unitEn = st === 'daily' ? 'Per day' : st === 'weekly' ? 'Per week' : 'Per month';
+  const unitTh = st === 'daily' ? 'วันละ' : st === 'weekly' ? 'สัปดาห์ละ' : 'เดือนละ';
+  const base = Number(emp.baseSalary) || 0;
+  const special = Number(emp.specialAllowance) || 0;
+  const meal = Number(emp.mealAllowance) || 0;
+  const rows = [
+    { en: 'Salary', th: 'เงินเดือน / ค่าจ้าง', per: `${unitEn} / ${unitTh}`, amt: base },
+    { en: 'Special / Position allowance', th: 'เงินพิเศษ / ค่าตำแหน่ง', per: `${unitEn} / ${unitTh}`, amt: special },
+    { en: 'Meal allowance', th: 'ค่าเบี้ยเลี้ยง / ค่าอาหารกลางวัน', per: 'Per working day / วันทำงานละ', amt: meal },
+  ];
+  const showTotal = base + special > 0;
+  const rowsHtml = rows.map((r, i) => `
+          <tr>
+            <td class="c-no">${i + 1}</td>
+            <td><div class="it-en">${r.en}</div><div class="it-th">${r.th}</div></td>
+            <td class="c-per">${r.amt > 0 ? r.per : ''}</td>
+            <td class="c-amt">${r.amt > 0 ? money(r.amt) : '–'}</td>
+          </tr>`).join('');
+
+  const fileName = `หนังสือรับรอง_${nameTh}_${req.id}`;
+  const LOGO = (typeof LOGO_EAGLE !== 'undefined') ? LOGO_EAGLE : '';
+  const SIG  = (typeof SIGNATURE_HR !== 'undefined') ? SIGNATURE_HR : '';
+
+  return `<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>${esc(fileName)}</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Sarabun:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+<${S} src="https://cdn.jsdelivr.net/npm/html2pdf.js@0.10.1/dist/html2pdf.bundle.min.js"></${S}>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; }
+  body { font-family: 'Sarabun', 'TH Sarabun New', 'Leelawadee UI', Tahoma, sans-serif; color: #000; background: #e5e7eb; font-size: 14px; line-height: 1.65; -webkit-font-smoothing: antialiased; }
+  .toolbar { position: sticky; top: 0; background: #222; padding: 12px 20px; display: flex; gap: 10px; justify-content: center; z-index: 10; box-shadow: 0 2px 8px rgba(0,0,0,.2); }
+  .toolbar button { font-family: inherit; font-size: 14px; font-weight: 600; padding: 9px 20px; border-radius: 8px; border: none; cursor: pointer; }
+  .btn-pdf { background: #fff; color: #000; }
+  .btn-print { background: transparent; color: #fff; border: 1px solid rgba(255,255,255,.45) !important; }
+  .sheet-wrap { padding: 24px; display: flex; justify-content: center; }
+  .page { width: 210mm; height: 297mm; overflow: hidden; background: #fff; padding: 16mm 20mm 14mm; position: relative; box-shadow: 0 4px 20px rgba(0,0,0,.15); display: flex; flex-direction: column; }
+
+  /* หัวกระดาษ */
+  .hd { display: flex; align-items: flex-start; gap: 14px; }
+  .hd img { width: 58px; height: auto; flex-shrink: 0; margin-top: 2px; filter: grayscale(1) contrast(1.2); }
+  .hd-main { flex: 1; min-width: 0; }
+  .co-th { font-size: 18px; font-weight: 700; color: #000; line-height: 1.3; }
+  .co-en { font-size: 12.5px; font-weight: 600; color: #000; letter-spacing: .4px; line-height: 1.4; }
+  .co-addr { font-size: 11px; color: #333; line-height: 1.5; margin-top: 3px; }
+  .co-meta { display: flex; justify-content: space-between; gap: 12px; font-size: 11px; color: #333; margin-top: 8px; }
+  .co-meta b { color: #000; font-weight: 600; }
+  .rule { height: 2px; background: #000; margin-top: 8px; }
+  .rule2 { height: 1px; background: #000; margin-top: 2px; }
+
+  .ref { display: flex; justify-content: space-between; align-items: flex-end; margin-top: 18px; font-size: 13px; }
+  .ref .lbl { color: #333; }
+  .ref .val { font-weight: 600; }
+  .ref .r { text-align: right; line-height: 1.5; }
+
+  .title { text-align: center; margin: 18px 0 14px; }
+  .title .t1 { font-size: 18px; font-weight: 700; color: #000; letter-spacing: .3px; }
+  .title .t2 { font-size: 12.5px; font-weight: 600; color: #333; letter-spacing: 2px; }
+
+  .to { font-size: 13px; margin-bottom: 10px; }
+  .to b { font-weight: 600; }
+  p.para { margin: 0 0 8px; text-indent: 40px; text-align: justify; font-size: 13.5px; }
+  p.para.en { font-size: 13px; }
+  .hl { font-weight: 600; color: #000; }
+
+  /* ตารางค่าตอบแทน */
+  .sec { font-size: 13px; font-weight: 600; color: #000; margin: 12px 0 6px; }
+  table.pay { width: 100%; border-collapse: collapse; font-size: 13px; }
+  table.pay th { color: #000; font-weight: 600; font-size: 11.5px; text-align: left; padding: 4px 10px; }
+  table.pay td { padding: 4px 10px; vertical-align: middle; }
+  .c-no { width: 34px; text-align: center !important; color: #333; }
+  .c-per { color: #333; font-size: 11.5px; white-space: nowrap; }
+  .c-amt { text-align: right !important; font-weight: 600; white-space: nowrap; width: 120px; font-variant-numeric: tabular-nums; }
+  .it-en { line-height: 1.35; }
+  .it-th { font-size: 11.5px; color: #333; line-height: 1.35; }
+  tr.total td { font-weight: 700; padding-top: 8px; }
+  .note { font-size: 11px; color: #333; margin-top: 6px; }
+
+  .closing { margin-top: 12px; font-size: 13px; }
+  .sign { margin-top: auto; padding-top: 10px; display: flex; justify-content: flex-end; }
+  .sign-box { width: 280px; text-align: center; font-size: 13px; }
+  .sign-img { height: 64px; display: block; margin: 4px auto 0; }
+  .sign-line { border-top: 1px dotted #333; margin: 2px 20px 4px; }
+  .sign-name { font-weight: 600; }
+  .sign-pos { font-size: 12px; color: #333; }
+  .ft { margin-top: 12px; padding-top: 6px; display: flex; justify-content: space-between; font-size: 10px; color: #555; }
+
+  @page { size: A4; margin: 0; }
+  @media print {
+    body { background: #fff; }
+    .toolbar { display: none; }
+    .sheet-wrap { padding: 0; display: block; }
+    .page { box-shadow: none; margin: 0; }
+  }
+</style></head><body>
+<div class="toolbar">
+  <button class="btn-pdf" onclick="downloadPDF()">⬇ ดาวน์โหลด PDF</button>
+  <button class="btn-print" onclick="window.print()">🖨 พิมพ์</button>
+</div>
+<div class="sheet-wrap">
+  <div class="page" id="cert-page">
+    <div class="hd">
+      ${LOGO ? `<img src="${LOGO}" alt="logo" />` : ''}
+      <div class="hd-main">
+        <div class="co-th">${esc(companyTh)}</div>
+        <div class="co-en">${esc(companyEn)}</div>
+        <div class="co-addr">
+          ${addressTh ? `<div>สำนักงานใหญ่ : ${esc(addressTh)}</div>` : ''}
+          ${addressEn ? `<div>Head Office : ${esc(addressEn)}</div>` : ''}
         </div>
-        <div class="doc-date">วันที่ ${fmtThaiDate(req.approvedAt || new Date().toISOString())}</div>
-        <div class="doc-title">หนังสือรับรอง</div>
-        <p class="body-text">หนังสือรับรองฉบับนี้ ขอรับรองว่า <strong>${fullName}</strong> เป็นพนักงานของ ${companyTh} ${startDate ? `ตั้งแต่วันที่ ${fmtThaiDate(startDate)} จนถึงปัจจุบัน` : 'จนถึงปัจจุบัน'}</p>
-        <table class="info-table">
-          <tr><td class="label">ตำแหน่ง</td><td class="colon">:</td><td>${emp.position || '-'}</td></tr>
-          <tr><td class="label">ฝ่าย</td><td class="colon">:</td><td>${emp.department || '-'}</td></tr>
-          <tr><td class="label">สังกัด</td><td class="colon">:</td><td>${branchName}</td></tr>
-          <tr><td class="label">อัตราเงินเดือน</td><td class="colon">:</td><td>${salary}</td></tr>
-        </table>
-        <p class="closing">${companyTh} ออกหนังสือรับรองฉบับนี้เพื่อรับรองว่าเป็นพนักงานของบริษัทจริง</p>
-        <div class="sign-block">
-          <div class="sign-company">${companyTh}</div>
-          <img src="${SIGNATURE_HR}" class="sign-img" alt="signature" />
-          <div class="sign-name">( นายฉัตรดนัย ลี้ฮะจือ )</div>
-          <div class="sign-role">ฝ่ายบุคคล</div>
-        </div>
-        <div class="footer">หนังสือรับรองฉบับนี้ออกโดยระบบ FreedomFlow HR · เลขที่ ${req.id}</div>
       </div>
     </div>
-    <${S}>
-      function downloadPDF() {
-        var el = document.getElementById('cert-page');
-        var wrap = el.parentElement;
-        // เก็บค่าเดิม
-        var prev = { minHeight: el.style.minHeight, boxShadow: el.style.boxShadow, margin: el.style.margin };
-        var prevWrap = { padding: wrap.style.padding, justifyContent: wrap.style.justifyContent, display: wrap.style.display };
-        var prevBodyBg = document.body.style.background;
-        // ปรับ element ให้ html2canvas จับได้พอดี ไม่เลื่อน/ไม่ตัดขอบ
-        el.style.minHeight = 'auto';
-        el.style.boxShadow = 'none';
-        el.style.margin = '0';
-        wrap.style.padding = '0';
-        wrap.style.display = 'block';
-        document.body.style.background = '#fff';
-        window.scrollTo(0, 0);
-        var opt = {
-          margin: 0,
-          filename: '${fileName}.pdf',
-          image: { type: 'jpeg', quality: 0.98 },
-          html2canvas: { scale: 2, useCORS: true, scrollX: 0, scrollY: 0, letterRendering: true },
-          jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' },
-          pagebreak: { mode: ['avoid-all', 'css', 'legacy'] }
-        };
-        var restore = function() {
-          el.style.minHeight = prev.minHeight;
-          el.style.boxShadow = prev.boxShadow;
-          el.style.margin = prev.margin;
-          wrap.style.padding = prevWrap.padding;
-          wrap.style.justifyContent = prevWrap.justifyContent;
-          wrap.style.display = prevWrap.display;
-          document.body.style.background = prevBodyBg;
-        };
-        if (window.html2pdf) {
-          window.html2pdf().set(opt).from(el).save().then(restore).catch(restore);
-        } else {
-          restore();
-          alert('กำลังโหลดตัวสร้าง PDF กรุณาลองใหม่อีกครั้ง');
-        }
-      }
-    </${S}>
-    </body></html>`);
+    <div class="co-meta">
+      <span></span>
+      <span>${taxId ? `เลขนิติบุคคล / Tax ID <b>${esc(taxId)}</b>` : ''}</span>
+    </div>
+    <div class="rule"></div><div class="rule2"></div>
+
+    <div class="ref">
+      <div><span class="lbl">เลขที่ / No. :</span> <span class="val">${esc(docNo)}</span></div>
+      <div class="r"><div class="val">${enDate(issueIso)}</div><div class="lbl" style="font-size:12px">${thDate(issueIso)}</div></div>
+    </div>
+
+    <div class="title">
+      <div class="t1">หนังสือรับรองการทำงาน</div>
+      <div class="t2">CERTIFICATE OF EMPLOYMENT</div>
+    </div>
+
+    <div class="to"><b>TO :</b> WHOM IT MAY CONCERN &nbsp;/&nbsp; <b>เรียน</b> ผู้ที่เกี่ยวข้อง</div>
+
+    <p class="para en">This is to certify that <span class="hl">${esc(nameEn)}</span> has been employed by <span class="hl">${esc(companyEn)}</span>${addressEn ? `, located at ${esc(addressEn)},` : ''} since <span class="hl">${enDate(startDate)}</span> until present. The current position with our company is <span class="hl">${esc(posEn)}</span>. Total salary and benefits are listed below.</p>
+
+    <p class="para">หนังสือรับรองฉบับนี้ออกให้เพื่อรับรองว่า <span class="hl">${esc(nameTh)}</span> เป็นพนักงานของ <span class="hl">${esc(companyTh)}</span>${addressTh ? ` ตั้งอยู่ ${esc(addressTh)}` : ''} เริ่มปฏิบัติงานตั้งแต่วันที่ <span class="hl">${thDate(startDate)}</span> จนถึงปัจจุบัน ดำรงตำแหน่ง <span class="hl">${esc(posTh)}</span> สังกัด ${esc(branchName)} และได้รับค่าตอบแทนในการทำงานดังต่อไปนี้</p>
+
+    <div class="sec">Salary &amp; Benefits / รายละเอียดค่าตอบแทน</div>
+    <table class="pay">
+      <thead><tr><th class="c-no">No.</th><th>Item / รายการ</th><th>Basis / อัตรา</th><th class="c-amt">Amount (THB)</th></tr></thead>
+      <tbody>${rowsHtml}
+        ${showTotal ? `<tr class="total"><td></td><td><div class="it-en">Total fixed income</div><div class="it-th">รวมรายได้ประจำ</div></td><td class="c-per">${unitEn} / ${unitTh}</td><td class="c-amt">${money(base + special)}</td></tr>` : ''}
+      </tbody>
+    </table>
+    ${meal > 0 ? `<div class="note">* ค่าเบี้ยเลี้ยง/อาหารกลางวันจ่ายตามจำนวนวันที่มาปฏิบัติงานจริง · Meal allowance is paid per actual working day.</div>` : ''}
+
+    <div class="closing">Yours sincerely, &nbsp;/&nbsp; ขอแสดงความนับถือ</div>
+
+    <div class="sign">
+      <div class="sign-box">
+        <div>${esc(companyTh)}</div>
+        ${SIG ? `<img src="${SIG}" class="sign-img" alt="signature" />` : '<div style="height:64px"></div>'}
+        <div class="sign-line"></div>
+        <div class="sign-name">( ${esc(signerName)} )</div>
+        <div class="sign-pos">${esc(signerPos)}</div>
+      </div>
+    </div>
+
+    <div class="ft">
+      <span></span>
+      <span>Ref. ${esc(req.id)}</span>
+    </div>
+  </div>
+</div>
+<${S}>
+  function downloadPDF() {
+    var el = document.getElementById('cert-page');
+    var wrap = el.parentElement;
+    var prevShadow = el.style.boxShadow, prevPad = wrap.style.padding, prevDisp = wrap.style.display, prevBg = document.body.style.background;
+    el.style.boxShadow = 'none'; wrap.style.padding = '0'; wrap.style.display = 'block'; document.body.style.background = '#fff';
+    window.scrollTo(0, 0);
+    var restore = function() { el.style.boxShadow = prevShadow; wrap.style.padding = prevPad; wrap.style.display = prevDisp; document.body.style.background = prevBg; };
+    var opt = {
+      margin: 0, filename: ${JSON.stringify(fileName + '.pdf')},
+      image: { type: 'jpeg', quality: 0.98 },
+      html2canvas: { scale: 2, useCORS: true, scrollX: 0, scrollY: 0, letterRendering: true },
+      jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' },
+      pagebreak: { mode: ['avoid-all'] }
+    };
+    var go = function() {
+      if (window.html2pdf) { window.html2pdf().set(opt).from(el).save().then(restore).catch(restore); }
+      else { restore(); alert('กำลังโหลดตัวสร้าง PDF กรุณาลองใหม่อีกครั้ง'); }
+    };
+    if (document.fonts && document.fonts.ready) document.fonts.ready.then(go); else go();
+  }
+</${S}>
+</body></html>`;
+};
+
+const printCertificate = (emp, settings, req, branches) => {
+  const win = window.open('', '_blank');
+  if (!win) return;
+  win.document.write(buildCertificateHtml(emp, settings, req, branches));
   win.document.close();
 };
 
@@ -16625,6 +16785,14 @@ const SettingsPage = () => {
                   onChange={(e) => setCompanyForm({ ...companyForm, companyName: e.target.value })}
                 />
               </div>
+              <div>
+                <label className="block text-sm font-medium text-ink-700 mb-1.5">ชื่อบริษัท (อังกฤษ)</label>
+                <Input
+                  value={companyForm.companyNameEn || ''}
+                  onChange={(e) => setCompanyForm({ ...companyForm, companyNameEn: e.target.value })}
+                  placeholder="เช่น FREEDOM FLOW TRADING CO., LTD."
+                />
+              </div>
               <div className="grid md:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-sm font-medium text-ink-700 mb-1.5">เลขประจำตัวผู้เสียภาษี</label>
@@ -16649,6 +16817,33 @@ const SettingsPage = () => {
                   value={companyForm.address}
                   onChange={(e) => setCompanyForm({ ...companyForm, address: e.target.value })}
                 />
+              </div>
+              <div>
+                <label className="block text-sm font-medium text-ink-700 mb-1.5">ที่อยู่ (อังกฤษ) <span className="text-ink-400 font-normal">แสดงในหนังสือรับรอง</span></label>
+                <Textarea
+                  rows={2}
+                  value={companyForm.addressEn || ''}
+                  onChange={(e) => setCompanyForm({ ...companyForm, addressEn: e.target.value })}
+                  placeholder="เช่น 10/95 The Trendy Building, 6th Floor, Soi 13, Khlong Toei Nuea, Watthana, Bangkok 10110"
+                />
+              </div>
+              <div className="grid md:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-sm font-medium text-ink-700 mb-1.5">ผู้ลงนามหนังสือรับรอง</label>
+                  <Input
+                    value={companyForm.certSignerName || ''}
+                    onChange={(e) => setCompanyForm({ ...companyForm, certSignerName: e.target.value })}
+                    placeholder="นายฉัตรดนัย ลี้ฮะจือ"
+                  />
+                </div>
+                <div>
+                  <label className="block text-sm font-medium text-ink-700 mb-1.5">ตำแหน่งผู้ลงนาม</label>
+                  <Input
+                    value={companyForm.certSignerPosition || ''}
+                    onChange={(e) => setCompanyForm({ ...companyForm, certSignerPosition: e.target.value })}
+                    placeholder="ผู้จัดการฝ่ายบุคคล / HR Manager"
+                  />
+                </div>
               </div>
               <div>
                 <label className="block text-sm font-medium text-ink-700 mb-1.5">อีเมล</label>
